@@ -1,0 +1,43 @@
+# build output
+build/
+dist/
+*.spec.bak
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# recordings, data and results (never commit data)
+*.dat
+*.bin
+*.meta
+*.oebin
+*.npy
+*.npz
+*.mat
+*.h5
+*.nwb
+*.imro
+Record Node */
+*_g[0-9]*/
+NPX_test_recording/
+recordings/
+data/
+results/
+prepared/
+kilosort*/
+*_prepared/
+selftest*.txt
+toothy_work/
+
+# offline-installer extras (built separately, too big for git)
+wheels/
+python/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/

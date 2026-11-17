@@ -1,0 +1,205 @@
+# Builds the Neuropixels Viewer installers on GitHub's machines.
+#
+# Release:  push a tag v1.2.0                     (GitHub Desktop: History -> right-click the commit ->
+#                                                 Create Tag... -> v1.2.0 -> Push origin)
+#      or:  Actions -> Build installers -> Run workflow, with "version" = 1.2.0
+#           (then the workflow creates the tag v1.2.0 and the release itself)
+# Test:     Actions -> Build installers -> Run workflow with "version" empty: everything is built
+#           and self-tested, the installers are kept as artifacts of the run, nothing is released.
+#
+# Release files (the website finds them by these names):
+#   NeuropixelsViewer-<version>-Windows-setup.exe
+#   NeuropixelsViewer-<version>-macOS-AppleSilicon.pkg
+#   NeuropixelsViewer-<version>-macOS-Intel.pkg
+
+name: Build installers
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 1.2.0 (leave empty to only build and test)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-installers-${{ github.ref }}-${{ inputs.version || 'tag' }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - id: v
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            V="${GITHUB_REF_NAME#v}"; R=true
+          elif [[ -n "${INPUT_VERSION// /}" ]]; then
+            V="${INPUT_VERSION// /}"; V="${V#v}"; R=true
+          else
+            V="0.0.0-dev.${GITHUB_RUN_NUMBER}"; R=false
+          fi
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([-.+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$V' is not a version number like 1.2.0"; exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "release=$R" >> "$GITHUB_OUTPUT"
+          echo "Version $V (release: $R)"
+
+  build:
+    name: ${{ matrix.label }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows
+          - os: macos-15            # Apple silicon (arm64)
+            label: macOS-AppleSilicon
+          - os: macos-15-intel      # Intel (x86_64)
+            label: macOS-Intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Write the version into the app
+        shell: bash
+        run: python install/ci_version.py "$VERSION" && cat version.py
+
+      - name: Install packages and PyInstaller
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6.11"
+          python -c "import platform, sys; print(sys.version, platform.machine())"
+
+      - name: Self-test from source
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python npx_viewer.py --selftest selftest_source.txt
+
+      - name: Build the app (PyInstaller)
+        shell: bash
+        run: python -m PyInstaller --noconfirm --distpath dist --workpath build install/neuropixels_viewer.spec
+
+      - name: Self-test of the built app
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            EXE="dist/NeuropixelsViewer/NeuropixelsViewer.exe"
+          else
+            EXE="dist/Neuropixels Viewer.app/Contents/MacOS/NeuropixelsViewer"
+          fi
+          python install/run_selftest.py "$EXE"
+
+      - name: Windows installer (Inno Setup)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          & $iscc "/DMyAppVersion=$env:VERSION" install\windows_installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+      - name: macOS installer package
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          LABEL="${{ matrix.label }}"; LABEL="${LABEL#macOS-}"
+          lipo -archs "dist/Neuropixels Viewer.app/Contents/MacOS/NeuropixelsViewer"
+          bash install/make_pkg.sh "$VERSION" "$LABEL"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: |
+            dist/NeuropixelsViewer-*-Windows-setup.exe
+            dist/NeuropixelsViewer-*-macOS-*.pkg
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Release
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Check the three installers
+        shell: bash
+        run: |
+          ls -la out
+          for f in "NeuropixelsViewer-$VERSION-Windows-setup.exe" \
+                   "NeuropixelsViewer-$VERSION-macOS-AppleSilicon.pkg" \
+                   "NeuropixelsViewer-$VERSION-macOS-Intel.pkg"; do
+            [[ -f "out/$f" ]] || { echo "::error::missing $f"; exit 1; }
+          done
+
+      - name: Release notes
+        shell: bash
+        run: |
+          cat > notes.md <<NOTES
+          ## Neuropixels Viewer $VERSION
+
+          Download the installer for your computer:
+
+          | Computer | File |
+          |---|---|
+          | Windows 10/11 (64-bit) | \`NeuropixelsViewer-$VERSION-Windows-setup.exe\` |
+          | Mac with Apple silicon (M1–M4) | \`NeuropixelsViewer-$VERSION-macOS-AppleSilicon.pkg\` |
+          | Mac with Intel processor | \`NeuropixelsViewer-$VERSION-macOS-Intel.pkg\` |
+
+          **The installers are not signed**, so the first time:
+          - **Windows:** "Windows protected your PC" → **More info** → **Run anyway**. Installs for your user only (no administrator rights); Start menu entry and an optional desktop shortcut.
+          - **Mac:** if the package is blocked, open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**, then open the package again. The app goes into Applications.
+
+          Not included (install separately if you use them): Open Ephys with the Neuropix-PXI and ZMQ Interface plugins (recording control and live traces), Toothy (Send to Toothy), Kilosort 4 (runs on Google Colab from the generated notebook). See the README.
+
+          Every installer passed the built-in self-test (\`--selftest\`) on its build machine before it was released.
+          NOTES
+          sed -i 's/^          //' notes.md
+          cat notes.md
+
+      - name: Create or update the release
+        shell: bash
+        run: |
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" out/* --title "Neuropixels Viewer $VERSION" \
+              --notes-file notes.md --target "$GITHUB_SHA"
+          fi
