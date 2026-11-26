@@ -236,6 +236,32 @@ def run(report_path=None):
         _expect(out.exists() and out.stat().st_size > 1000, "LFP export missing")
         return f"{out.stat().st_size // 1024} kB .mat"
 
+    def t_toothy():
+        import npx_toothy
+        st = S["st"]
+        chans = [c for c in range(st.nch) if st.shank[c] == 1][:32]
+        info = dict(source=str(S["rec"].path), format=S["rec"].fmt, stream=st.name,
+                    fs=1000.0, t_start=1.0, t_end=3.0,
+                    channels=[dict(column=i, name=st.ch_names[c], index=int(c),
+                                   shank=int(st.shank[c]), depth_um=float(st.ypos[c]))
+                              for i, c in enumerate(chans)])
+        exp = tmp / "toothy_export"
+        exp.mkdir()
+        (exp / "sel_info.json").write_text(json.dumps(info))
+        truth = npx_toothy.write_fake(exp / "toothy_output", info, n_ds=30, n_swr=12)
+        res = npx_toothy.load_results(exp / "toothy_output")
+        kinds = [e["kind"] for e in res["events"]]
+        _expect(kinds.count("DS1") == truth["ds1"] and kinds.count("DS2") == truth["ds2"]
+                and kinds.count("SWR") == 12, f"counts {kinds.count('DS1')}/{kinds.count('DS2')}")
+        ds = [e for e in res["events"] if e["kind"].startswith("DS")]
+        _expect(abs(ds[0]["t"] - (1.0 + truth["t"][0])) < 1e-3, "event time not shifted to the "
+                "recording's time axis")
+        _expect(all(e["shank"] == 1 for e in res["events"]), "shank mapping")
+        _expect(res["channels"]["hilus"] == [chans[2]], f"hilus channel {res['channels']}")
+        S["toothy"] = res
+        return (f"{truth['ds1']} DS1, {truth['ds2']} DS2, 12 ripples, hilus channel "
+                f"{st.ch_names[chans[2]]}")
+
     def t_sorting():
         import npx_sorting as ns
         opts = dict(stream=S["st"].name, exclude=[], highpass=300.0, car="shank",
@@ -377,6 +403,21 @@ def run(report_path=None):
             _expect(wait_until(lambda: w.panels[0].image.image is not None, 30), "heatmap")
             w.view_combo.setCurrentIndex(0)
             steps.append("heatmap")
+            if "toothy" in S:
+                w.split_check.setChecked(False)
+                w.toothy_res[w._toothy_key()] = S["toothy"]
+                w._toothy_ui()
+                w.goto(1.0, now=True)
+                for p in w.panels:
+                    p.rc = None
+                _expect(wait_until(lambda: any(
+                    p.__dict__.get("toothy_items", {}).get("DS1") is not None and
+                    p.toothy_items["DS1"].xData is not None and len(p.toothy_items["DS1"].xData)
+                    for p in w.panels), 30), "Toothy marks not drawn")
+                w.show_toothy_table()
+                _expect(w.toothy_dock.widget().table.rowCount() == len(S["toothy"]["events"]),
+                        "Toothy events table")
+                steps.append("Toothy marks + table")
             w.open_paths([str(S["sg"])])
             _expect(wait_until(lambda: w.rec is not None and w.rec.fmt.lower().startswith(
                 "spikeglx") and w.panels[0].rc is not None, 40), "SpikeGLX traces")
@@ -393,6 +434,7 @@ def run(report_path=None):
                      ("Open Ephys loading", t_load_oe), ("SpikeGLX loading", t_load_sglx),
                      ("Filters and references", t_process), ("Analog -> TTL", t_analog),
                      ("Spike detection", t_spikes), ("Exports (LFP, probe)", t_exports),
+                     ("Toothy results import", t_toothy),
                      ("Sorting preparation and curation", t_sorting),
                      ("Probe / electrode model", t_probe_model),
                      ("Live data (ZMQ)", t_live), ("Main window", t_gui)]:
@@ -401,6 +443,7 @@ def run(report_path=None):
             rep.failed += 1
             continue
         if name in ("Filters and references", "Analog -> TTL", "Spike detection",
+                    "Toothy results import",
                     "Exports (LFP, probe)", "Probe / electrode model", "Live data (ZMQ)",
                     "Sorting preparation and curation") and "st" not in S:
             rep.say(f"SKIP  {name} (recording did not load)")

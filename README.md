@@ -19,6 +19,8 @@ export for Toothy and preparation/curation for Kilosort 4.
 
 ![Probe setup: choosing electrodes on a 4-shank probe and sending them to Open Ephys; grey sites are still free, dark red ones would take a channel already in use.](docs/screenshots/05_probe_setup.jpg)
 
+![Toothy's results brought back: dentate spikes DS1 and DS2 and sharp-wave ripples marked on the exported shank, with the events table for jumping between them.](docs/screenshots/06_toothy_dentate_spikes.jpg)
+
 ## Download and install
 
 Take the installer for your computer from the
@@ -177,6 +179,24 @@ packages, so it cannot run inside the viewer – install it in its own conda env
 its authors describe), *Open in Toothy after exporting* starts Toothy with its file dialogs in the export folder and the exported probe
 preselected as Toothy's preferred probe. The first time, use *Locate Toothy…* in the same
 window and pick that environment's python (or the `toothy` program).
+
+### Bringing Toothy's results back (dentate spikes DS1 / DS2)
+
+After Toothy has analysed the exported file (event channels saved, and DS1/DS2
+classified in its DS classification window), choose **Toothy results ▾ → Import Toothy
+results…** and pick Toothy's output folder (the one with the `DS_DF_probe…-shank…` files).
+The viewer reads the `_info.json` that *Send to Toothy* wrote next to the export (it asks for
+it if it can't find it), so the events land at the right time of the recording and on the
+right shank:
+
+- **DS1** (magenta ▼), **DS2** (yellow ▼), dentate spikes not yet classified (grey) and
+  **sharp-wave ripples** (violet ▼) are marked on the traces, spanning the exported
+  channels of that shank; each type can be hidden in the menu.
+- The hilus (DS), ripple and theta channels Toothy used are labelled on their traces.
+- **Events table…** lists every event (type, time, shank, amplitude, half-width); click a
+  row, or use ◀ Prev / Next ▶, to jump to it. **Summary…** shows counts and rates.
+- The import is remembered: opening the recording again shows the results again.
+  *Forget these results* removes them.
 
 ## Spikes on all channels (Detect spikes → Show spikes)
 
@@ -357,7 +377,7 @@ Repository layout:
 | Path | What |
 |---|---|
 | `npx_viewer.py` | the app (viewer, live view, main window) |
-| `npx_live.py`, `npx_recorder.py`, `npx_sorting.py` | live data, Open Ephys control / probe setup, sorting |
+| `npx_live.py`, `npx_recorder.py`, `npx_sorting.py`, `npx_toothy.py` | live data, Open Ephys control / probe setup, sorting, Toothy results |
 | `npx_selftest.py`, `npx_testdata.py` | self-test and synthetic recordings |
 | `version.py` | version (written from the tag by the build) |
 | `assets/` | app icon (PNG, .ico, .icns) |

@@ -85,7 +85,7 @@ echo
 
 # ---------- program files ----------
 echo "[3/4] Copying the program..."
-for f in npx_viewer.py npx_sorting.py npx_recorder.py npx_live.py npx_selftest.py npx_testdata.py \
+for f in npx_viewer.py npx_sorting.py npx_recorder.py npx_live.py npx_toothy.py npx_selftest.py npx_testdata.py \
          version.py requirements.txt README.md Uninstall.command; do
     cp -f "$SRC/$f" "$APPSUP/" || fail "could not copy $f"
 done

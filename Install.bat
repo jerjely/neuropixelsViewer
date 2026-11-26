@@ -94,7 +94,7 @@ echo.
 
 rem ---------- program files ----------
 echo [3/4] Copying program to %DEST%
-for %%F in (npx_viewer.py npx_sorting.py npx_recorder.py npx_live.py npx_selftest.py npx_testdata.py version.py requirements.txt README.md Uninstall.bat "Neuropixels Viewer.bat") do copy /y "%SRC%%%~F" "%DEST%\" >nul
+for %%F in (npx_viewer.py npx_sorting.py npx_recorder.py npx_live.py npx_toothy.py npx_selftest.py npx_testdata.py version.py requirements.txt README.md Uninstall.bat "Neuropixels Viewer.bat") do copy /y "%SRC%%%~F" "%DEST%\" >nul
 if not exist "%DEST%\assets" mkdir "%DEST%\assets"
 copy /y "%SRC%assets\*" "%DEST%\assets\" >nul
 copy /y "%SRC%assets\icon.ico" "%DEST%\npx_viewer.ico" >nul

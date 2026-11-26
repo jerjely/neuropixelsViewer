@@ -1263,6 +1263,91 @@ class ElideCombo(QtWidgets.QComboBox):
         p.drawControl(QtWidgets.QStyle.CE_ComboBoxLabel, opt)
 
 
+class ToothyEventsPanel(QtWidgets.QWidget):
+    """Table of the dentate spikes / ripples Toothy found; click to go there."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.res = None
+        v = QtWidgets.QVBoxLayout(self)
+        v.setContentsMargins(4, 4, 4, 4)
+        self.summary = QtWidgets.QLabel("")
+        self.summary.setWordWrap(True)
+        v.addWidget(self.summary)
+        row = QtWidgets.QHBoxLayout()
+        self.kind = QtWidgets.QComboBox()
+        self.kind.addItems(["All", "DS1", "DS2", "DS (not classified)", "SWR"])
+        self.kind.currentIndexChanged.connect(self._fill)
+        row.addWidget(QtWidgets.QLabel("Show"))
+        row.addWidget(self.kind, 1)
+        b_prev = QtWidgets.QPushButton("◀ Prev")
+        b_next = QtWidgets.QPushButton("Next ▶")
+        b_prev.clicked.connect(lambda: self._step(-1))
+        b_next.clicked.connect(lambda: self._step(1))
+        row.addWidget(b_prev)
+        row.addWidget(b_next)
+        v.addLayout(row)
+        self.table = QtWidgets.QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Type", "Time (s)", "Shank", "Amp.", "Half-width (ms)"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.verticalHeader().setDefaultSectionSize(20)
+        self.table.itemSelectionChanged.connect(self._go)
+        v.addWidget(self.table, 1)
+        self.setMinimumWidth(300)
+
+    def set_results(self, res):
+        import npx_toothy
+        self.res = res
+        self.summary.setText("<b>Toothy results</b><br>" + "<br>".join(npx_toothy.summary(res))
+                             + f"<br><span style='color:gray'>{res['folder']}</span>")
+        self._fill()
+
+    def _rows(self):
+        if self.res is None:
+            return []
+        want = {0: None, 1: "DS1", 2: "DS2", 3: "DS", 4: "SWR"}[self.kind.currentIndex()]
+        return [e for e in self.res["events"] if want is None or e["kind"] == want]
+
+    def _fill(self):
+        import npx_toothy
+        evs = self._rows()
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(evs))
+        for i, e in enumerate(evs):
+            vals = [e["kind"], f"{e['t']:.3f}", "" if e["shank"] is None else str(e["shank"]),
+                    "" if not np.isfinite(e["amp"]) else f"{e['amp']:.0f}",
+                    "" if not np.isfinite(e["half_width"]) else f"{e['half_width']:.1f}"]
+            for j, val in enumerate(vals):
+                it = QtWidgets.QTableWidgetItem(val)
+                if j == 0:
+                    it.setForeground(QtGui.QColor(npx_toothy.TYPES[e["kind"]]["color"]))
+                self.table.setItem(i, j, it)
+        self.table.blockSignals(False)
+        self._evs = evs
+
+    def _go(self):
+        r = self.table.currentRow()
+        if 0 <= r < len(getattr(self, "_evs", [])):
+            self.win.goto_event(self._evs[r]["t"])
+
+    def _step(self, d):
+        evs = getattr(self, "_evs", [])
+        if not evs:
+            return
+        r = self.table.currentRow()
+        if r < 0:                                # start from the shown time
+            tc = self.win.t0 + self.win.window / 2
+            ts = np.array([e["t"] for e in evs])
+            r = int(np.searchsorted(ts, tc)) - (1 if d > 0 else 0)
+        r = int(np.clip(r + d, 0, len(evs) - 1))
+        self.table.selectRow(r)
+
+
 class TraceViewBox(pg.ViewBox):
     """Left-drag scrubs time (x) and channels (y); wheel zooms channels;
     Ctrl/Cmd + wheel changes the trace amplitude (gain); Shift + wheel changes the time
@@ -2120,6 +2205,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spk_only.customContextMenuRequested.connect(
             lambda pos: spk_menu.exec(self.spk_only.mapToGlobal(pos)))
         bar2.addWidget(self.spk_only)
+        import npx_toothy
+        self.toothy_res = {}                  # (recording, stream) -> Toothy results
+        self.toothy_show = {k: True for k in npx_toothy.TYPES}
+        self.toothy_show["channels"] = True
+        self.toothy_btn2 = QtWidgets.QToolButton(text="Toothy results")
+        self.toothy_btn2.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.toothy_btn2.setToolTip("Import what Toothy found (dentate spikes DS1/DS2, ripples, "
+                                    "event channels) and mark it on the traces")
+        self.toothy_menu = QtWidgets.QMenu(self.toothy_btn2)
+        self.toothy_menu.aboutToShow.connect(self._fill_toothy_menu)
+        self.toothy_btn2.setMenu(self.toothy_menu)
+        bar2.addWidget(self.toothy_btn2)
+        self.toothy_legend = QtWidgets.QLabel("")
+        self.toothy_legend.setTextFormat(QtCore.Qt.RichText)
+        bar2.addWidget(self.toothy_legend)
+        self.toothy_dock = None
         self.ttl_legend = QtWidgets.QLabel()
         bar2.addWidget(self.ttl_legend)
         bar2.addStretch(1)
@@ -2429,6 +2530,265 @@ class MainWindow(QtWidgets.QMainWindow):
                                                                   QtCore.Qt.Horizontal))
             return
         self.rec_dock.setVisible(not self.rec_dock.isVisible())
+
+    # ---------------- Toothy results (dentate spikes, ripples) ----------------
+    def _toothy_key(self, st=None):
+        st = self.st if st is None else st
+        if self.rec is None or st is None:
+            return None
+        return f"{self.rec.path}|{st.name}"
+
+    def _toothy_for(self, st):
+        k = self._toothy_key(st)
+        return self.toothy_res.get(k) if k else None
+
+    def _toothy_saved(self):
+        try:
+            return json.loads(self.settings.value("toothy_results", "{}") or "{}")
+        except ValueError:
+            return {}
+
+    def _toothy_autoload(self):
+        """Results imported before for this recording come back by themselves."""
+        k = self._toothy_key()
+        if k is None or k in self.toothy_res:
+            self._toothy_ui()
+            return
+        saved = self._toothy_saved().get(k)
+        if saved and Path(saved[0]).is_dir():
+            import npx_toothy
+            try:
+                self.toothy_res[k] = npx_toothy.load_results(saved[0], saved[1] or None)
+            except Exception:
+                pass
+        self._toothy_ui()
+
+    def _fill_toothy_menu(self):
+        import npx_toothy
+        m = self.toothy_menu
+        m.clear()
+        m.addAction("Import Toothy results…", self.import_toothy)
+        res = self._toothy_for(self.st)
+        if res is None:
+            m.addSeparator()
+            a = m.addAction("(nothing imported for this recording yet)")
+            a.setEnabled(False)
+            return
+        m.addAction("Events table…", self.show_toothy_table)
+        m.addSeparator()
+        counts = {k: sum(1 for e in res["events"] if e["kind"] == k) for k in npx_toothy.TYPES}
+        for k, d in npx_toothy.TYPES.items():
+            if not counts[k]:
+                continue
+            pm = QtGui.QPixmap(12, 12)
+            pm.fill(QtGui.QColor(d["color"]))
+            a = m.addAction(QtGui.QIcon(pm), f"Show {d['label']} ({counts[k]})")
+            a.setCheckable(True)
+            a.setChecked(self.toothy_show[k])
+            a.toggled.connect(lambda on, k=k: self._toothy_toggle(k, on))
+        if any(res["channels"].values()):
+            a = m.addAction("Label the event channels (hilus / ripple / theta)")
+            a.setCheckable(True)
+            a.setChecked(self.toothy_show["channels"])
+            a.toggled.connect(lambda on: self._toothy_toggle("channels", on))
+        m.addSeparator()
+        m.addAction("Summary…", self.toothy_summary)
+        m.addAction("Forget these results", self.forget_toothy)
+
+    def _toothy_toggle(self, k, on):
+        self.toothy_show[k] = on
+        self._toothy_ui()
+        self.schedule()
+
+    def import_toothy(self):
+        import npx_toothy
+        st = self.st
+        if st is None:
+            QtWidgets.QMessageBox.information(self, APP_NAME, "Open the recording first.")
+            return
+        d = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "Toothy's output folder (with DS_DF_… files)",
+            self.settings.value("toothy_dir", self.settings.value("export_dir", "")))
+        if not d:
+            return
+        self.settings.setValue("toothy_dir", d)
+        cands = npx_toothy.find_info(d)
+        info_path = cands[0] if len(cands) == 1 else None
+        if info_path is None:
+            fn, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self, "The _info.json written by 'Send to Toothy' for this analysis",
+                str(Path(d).parent), "Export info (*_info.json);;JSON (*.json)")
+            info_path = fn or None
+        try:
+            res = npx_toothy.load_results(d, info_path)
+        except Exception as ex:
+            QtWidgets.QMessageBox.warning(self, APP_NAME, f"Could not read Toothy's results:\n{ex}")
+            return
+        info = res["info"]
+        target = st
+        if info:
+            same_rec = Path(info.get("source", "")).resolve() == Path(str(self.rec.path)).resolve()
+            if not same_rec:
+                if QtWidgets.QMessageBox.question(
+                        self, APP_NAME, "These results were made from another recording:\n"
+                        f"{info.get('source')}\n\nOpen that recording and show them there?"
+                ) == QtWidgets.QMessageBox.Yes and Path(info["source"]).exists():
+                    self.open_paths([info["source"]])
+                    QtWidgets.QApplication.processEvents()
+                else:
+                    return
+            target = next((x for x in self.rec.streams if x.name == info.get("stream")), self.st)
+            if target is not self.st and self.rec is not None:
+                self.stream_combo.setCurrentIndex(self.rec.streams.index(target))
+        else:
+            QtWidgets.QMessageBox.information(
+                self, APP_NAME, "No _info.json from 'Send to Toothy' was given, so the events "
+                "are placed as if the analysed file started at 0 s of this stream.")
+        k = self._toothy_key(target)
+        self.toothy_res[k] = res
+        saved = self._toothy_saved()
+        saved[k] = [d, res.get("info_path")]
+        self.settings.setValue("toothy_results", json.dumps(saved))
+        self._toothy_ui()
+        self.schedule()
+        n = len(res["events"])
+        self.status.setText(f"Toothy results: {n} events  ({'; '.join(npx_toothy.summary(res))})"
+                            f" from {d}")
+        if n:
+            self.show_toothy_table()
+
+    def forget_toothy(self):
+        k = self._toothy_key()
+        self.toothy_res.pop(k, None)
+        saved = self._toothy_saved()
+        saved.pop(k, None)
+        self.settings.setValue("toothy_results", json.dumps(saved))
+        if self.toothy_dock is not None:
+            self.toothy_dock.hide()
+        self._toothy_ui()
+        self.schedule()
+
+    def toothy_summary(self):
+        import npx_toothy
+        res = self._toothy_for(self.st)
+        if res is None:
+            return
+        info = res["info"]
+        ch = res["channels"]
+        names = lambda cc: ", ".join(self.st.ch_names[c] for c in cc if c < self.st.nch) or "-"
+        QtWidgets.QMessageBox.information(
+            self, "Toothy results",
+            "\n".join(npx_toothy.summary(res)) +
+            (f"\n\nAnalysed: {info.get('t_start', 0):.1f}–{info.get('t_end', 0):.1f} s of "
+             f"{info.get('stream', '?')}, {len(info.get('channels', []))} channels"
+             if info else "") +
+            f"\nHilus (DS) channel: {names(ch['hilus'])}\nRipple channel: {names(ch['ripple'])}"
+            f"\nTheta channel: {names(ch['theta'])}\n\nFolder: {res['folder']}")
+
+    def _toothy_ui(self):
+        import npx_toothy
+        res = self._toothy_for(self.st) if self.st is not None else None
+        if res is None:
+            self.toothy_legend.setText("")
+            self.toothy_btn2.setText("Toothy results")
+            return
+        parts = []
+        for k, d in npx_toothy.TYPES.items():
+            n = sum(1 for e in res["events"] if e["kind"] == k)
+            if n:
+                op = "1" if self.toothy_show[k] else "0.35"
+                parts.append(f"<span style='color:{d['color']}; opacity:{op}'>▼</span> "
+                             f"{k} ({n})" + ("" if self.toothy_show[k] else " – hidden"))
+        self.toothy_legend.setText("  ".join(parts))
+        self.toothy_btn2.setText("Toothy results ✓")
+        if self.toothy_dock is not None and self.toothy_dock.isVisible():
+            self.toothy_dock.widget().set_results(res)
+
+    def _draw_toothy(self, p, tb, span):
+        import npx_toothy
+        st = self._pst(p)
+        items = p.__dict__.setdefault("toothy_items", {})
+        labels = p.__dict__.setdefault("toothy_labels", [])
+        for t in labels:
+            p.plot.removeItem(t)
+        labels.clear()
+        res = self._toothy_for(st)
+        if res is None:
+            for it in items.values():
+                it.setData([], [])
+            return
+        sp = self.spacing
+        rows = p.rows
+        rowpos = {int(c): r for r, c in enumerate(rows) if c >= 0}
+        exported = [int(c["index"]) for c in res["info"].get("channels", [])] or list(rowpos)
+        sh = st.shank if st.shank is not None else np.zeros(st.nch, int)
+        span_of = {}
+
+        def y_span(shank):
+            if shank not in span_of:
+                rr = [rowpos[c] for c in exported
+                      if c in rowpos and (shank is None or int(sh[c]) == shank)]
+                span_of[shank] = (None if not rr else
+                                  (-(max(rr) + 0.5) * sp, -(min(rr) - 0.5) * sp))
+            return span_of[shank]
+        evs = [e for e in res["events"] if tb <= e["t"] <= tb + span]
+        for k, d in npx_toothy.TYPES.items():
+            line = items.get(k)
+            mark = items.get(k + "_m")
+            if line is None:
+                line = pg.PlotCurveItem(pen=pg.mkPen(d["color"], width=1.4))
+                line.setZValue(7)
+                mark = pg.ScatterPlotItem(symbol="t", size=11, pen=pg.mkPen("#000", width=0.8),
+                                          brush=pg.mkBrush(d["color"]))
+                mark.setZValue(8)
+                p.plot.addItem(line)
+                p.plot.addItem(mark)
+                items[k], items[k + "_m"] = line, mark
+            sel = [e for e in evs if e["kind"] == k] if self.toothy_show[k] else []
+            xs, ys, mx, my = [], [], [], []
+            for e in sel[:3000]:
+                yy = y_span(e["shank"])
+                if yy is None:
+                    yy = y_span(None)
+                if yy is None:
+                    continue
+                xs += [e["t"], e["t"], np.nan]
+                ys += [yy[0], yy[1], np.nan]
+                mx.append(e["t"])
+                my.append(yy[1])
+            line.setData(np.array(xs, float), np.array(ys, float), connect="finite")
+            mark.setData(mx, my)
+        if self.toothy_show["channels"]:
+            tags = {}                              # channel -> roles (one label per channel)
+            for role, tag in (("hilus", "DS / hilus"), ("ripple", "ripple"), ("theta", "theta")):
+                for c in res["channels"].get(role, []):
+                    if c in rowpos:
+                        tags.setdefault(c, []).append(tag)
+            for c, tt in tags.items():
+                col = "#FF5BD1" if "DS / hilus" in tt else ("#B388FF" if "ripple" in tt
+                                                           else "#7FD0FF")
+                t = pg.TextItem(f"◀ {st.ch_names[c]}: {' + '.join(tt)}", color=col,
+                                anchor=(1, 0.5), fill=pg.mkBrush(0, 0, 0, 180))
+                t.setPos(tb + span, -rowpos[c] * sp)
+                t.setZValue(9)
+                p.plot.addItem(t)
+                labels.append(t)
+
+    def show_toothy_table(self):
+        res = self._toothy_for(self.st)
+        if res is None:
+            return
+        if self.toothy_dock is None:
+            self.toothy_dock = QtWidgets.QDockWidget("Toothy events", self)
+            self.toothy_dock.setWidget(ToothyEventsPanel(self))
+            self.addDockWidget(QtCore.Qt.RightDockWidgetArea, self.toothy_dock)
+        self.toothy_dock.widget().set_results(res)
+        self.toothy_dock.show()
+        self.toothy_dock.raise_()
+
+    def goto_event(self, t):
+        self.goto(max(0.0, t - self.window / 2), now=True)
+
 
     # ---------------- spikes on all channels ----------------
     def _spikes_only(self):
@@ -3471,6 +3831,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.set_focus(None, render=False)
         self._update_live_ui()
         self._update_spk_ui()
+        self._toothy_autoload()
         self._layout_changed()
 
     def _update_ttl_legend(self):
@@ -4119,6 +4480,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 curve.setData(xs, ys, connect="finite")
         self._draw_spike_marks(p, tb, span)
         self._draw_unit_marks(p, tb, span)
+        self._draw_toothy(p, tb, span)
         p.plot.setXRange(tb, tb + self.window, padding=0)
         for lab in p.labels:
             lab.setPos(tb, -(lab.row - 0.5) * sp)

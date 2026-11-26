@@ -28,7 +28,7 @@ a = Analysis(
     [str(ROOT / "npx_viewer.py")],
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "assets"), "assets")],
-    hiddenimports=["npx_sorting", "npx_recorder", "npx_live", "npx_selftest", "npx_testdata",
+    hiddenimports=["npx_sorting", "npx_recorder", "npx_live", "npx_selftest", "npx_testdata", "npx_toothy",
                    "version", "zmq", "zmq.backend.cython", "scipy.signal", "scipy.io",
                    "scipy.ndimage"],
     excludes=["tkinter", "matplotlib", "PyQt5", "PyQt6", "PySide2", "IPython", "jupyter",
